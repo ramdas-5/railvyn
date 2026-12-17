@@ -36,14 +36,117 @@ export type AdminRoute = {
   stops: AdminRouteStop[];
 };
 
-export async function getAdminRoutes(): Promise<AdminRoute[]> {
-  const routes = (await getDb().execute(sql`
-    select id, code, name, description
-      from routes
-     order by code
-  `)) as unknown as Array<Omit<AdminRoute, "stops">>;
+type AdminRouteStopWithRoute = AdminRouteStop & { routeId: string };
 
-  const stops = (await getDb().execute(sql`
+function groupStopsByRoute(stops: AdminRouteStopWithRoute[]): Map<string, AdminRouteStop[]> {
+  const byRoute = new Map<string, AdminRouteStop[]>();
+  for (const stop of stops) {
+    const clean: AdminRouteStop = {
+      stopIndex: stop.stopIndex,
+      stationId: stop.stationId,
+      code: stop.code,
+      name: stop.name,
+      distanceKm: stop.distanceKm,
+      offsetMinutes: stop.offsetMinutes,
+    };
+    const existing = byRoute.get(stop.routeId);
+    if (existing) existing.push(clean);
+    else byRoute.set(stop.routeId, [clean]);
+  }
+  return byRoute;
+}
+
+export async function getAdminRoutes(): Promise<AdminRoute[]> {
+  const db = getDb();
+  const [routes, stops] = await Promise.all([
+    db.execute(sql`
+      select id, code, name, description
+        from routes
+       order by code
+    `) as unknown as Promise<Array<Omit<AdminRoute, "stops">>>,
+    db.execute(sql`
+      select rs.route_id as "routeId",
+             rs.stop_index as "stopIndex",
+             rs.station_id as "stationId",
+             s.code,
+             s.name,
+             rs.distance_km as "distanceKm",
+             rs.scheduled_offset_minutes as "offsetMinutes"
+        from route_stops rs
+        join stations s on s.id = rs.station_id
+       order by rs.route_id, rs.stop_index
+    `) as unknown as Promise<AdminRouteStopWithRoute[]>,
+  ]);
+  const stopsByRoute = groupStopsByRoute(stops);
+  return routes.map((route) => ({
+    ...route,
+    stops: stopsByRoute.get(route.id) ?? [],
+  }));
+}
+
+export type AdminRouteOption = {
+  id: string;
+  code: string;
+  name: string;
+  stopCount: number;
+};
+
+export async function getAdminRouteOptions(): Promise<AdminRouteOption[]> {
+  return (await getDb().execute(sql`
+    select r.id,
+           r.code,
+           r.name,
+           count(rs.id)::int as "stopCount"
+      from routes r
+      left join route_stops rs on rs.route_id = r.id
+     group by r.id
+     order by r.code
+  `)) as unknown as AdminRouteOption[];
+}
+
+export type AdminRoutesPage = {
+  routes: AdminRoute[];
+  total: number;
+  page: number;
+  pageSize: number;
+};
+
+/** Paged route lookup with stops loaded only for the routes on this page. */
+export async function getAdminRoutesPage(options: {
+  q?: string;
+  page?: number;
+  pageSize?: number;
+  routeId?: string;
+} = {}): Promise<AdminRoutesPage> {
+  const db = getDb();
+  const pageSize = Math.min(50, Math.max(1, options.pageSize ?? 8));
+  const page = Math.max(1, options.page ?? 1);
+  const trimmed = (options.q ?? "").trim();
+  const like = `%${trimmed}%`;
+  const where = options.routeId
+    ? sql`r.id = ${options.routeId}::uuid`
+    : trimmed
+      ? sql`(r.code ilike ${like} or r.name ilike ${like})`
+      : sql`true`;
+
+  const [countRows, routeRows] = await Promise.all([
+    db.execute(sql`
+      select count(*)::int as total from routes r where ${where}
+    `) as unknown as Promise<Array<{ total: number }>>,
+    db.execute(sql`
+      select r.id, r.code, r.name, r.description
+        from routes r
+       where ${where}
+       order by r.code
+       limit ${pageSize} offset ${(page - 1) * pageSize}
+    `) as unknown as Promise<Array<Omit<AdminRoute, "stops">>>,
+  ]);
+  const total = countRows[0]?.total ?? 0;
+  if (routeRows.length === 0) {
+    return { routes: [], total, page, pageSize };
+  }
+  const ids = routeRows.map((route) => route.id);
+  const stops = (await db.execute(sql`
     select rs.route_id as "routeId",
            rs.stop_index as "stopIndex",
            rs.station_id as "stationId",
@@ -53,22 +156,16 @@ export async function getAdminRoutes(): Promise<AdminRoute[]> {
            rs.scheduled_offset_minutes as "offsetMinutes"
       from route_stops rs
       join stations s on s.id = rs.station_id
+     where rs.route_id in (${sql.join(ids.map((id) => sql`${id}::uuid`), sql`, `)})
      order by rs.route_id, rs.stop_index
-  `)) as unknown as Array<AdminRouteStop & { routeId: string }>;
-
-  return routes.map((route) => ({
-    ...route,
-    stops: stops
-      .filter((stop) => stop.routeId === route.id)
-      .map((stop) => ({
-        stopIndex: stop.stopIndex,
-        stationId: stop.stationId,
-        code: stop.code,
-        name: stop.name,
-        distanceKm: stop.distanceKm,
-        offsetMinutes: stop.offsetMinutes,
-      })),
-  }));
+  `)) as unknown as AdminRouteStopWithRoute[];
+  const stopsByRoute = groupStopsByRoute(stops);
+  return {
+    routes: routeRows.map((route) => ({ ...route, stops: stopsByRoute.get(route.id) ?? [] })),
+    total,
+    page,
+    pageSize,
+  };
 }
 
 export type AdminTrain = {
@@ -92,10 +189,20 @@ export async function getAdminTrains(): Promise<AdminTrain[]> {
            r.id as "routeId",
            r.code as "routeCode",
            r.name as "routeName",
-           (select count(*)::int from route_stops rs where rs.route_id = t.route_id) as "stopCount",
-           (select count(*)::int from train_runs tr where tr.train_id = t.id) as "runs"
+           coalesce(stops.stop_count, 0)::int as "stopCount",
+           coalesce(runs.run_count, 0)::int as "runs"
       from trains t
       join routes r on r.id = t.route_id
+      left join (
+        select route_id, count(*)::int as stop_count
+          from route_stops
+         group by route_id
+      ) stops on stops.route_id = t.route_id
+      left join (
+        select train_id, count(*)::int as run_count
+          from train_runs
+         group by train_id
+      ) runs on runs.train_id = t.id
      order by t.code
   `)) as unknown as AdminTrain[];
 }
@@ -203,37 +310,40 @@ export async function getAdminRunDetail(runId: string): Promise<AdminRunDetail |
   const run = runs[0];
   if (!run) return null;
 
-  const stops = (await getDb().execute(sql`
-    select rs.stop_index as "stopIndex",
-           s.code,
-           s.name,
-           rs.scheduled_offset_minutes as "offsetMinutes",
-           rs.distance_km as "distanceKm"
-      from route_stops rs
-      join stations s on s.id = rs.station_id
-     where rs.route_id = ${run.routeId}
-     order by rs.stop_index
-  `)) as unknown as AdminRunDetail["stops"];
-
-  const coaches = (await getDb().execute(sql`
-    select rc.id,
-           rc.coach_code as "coachCode",
-           rc.position,
-           rc.travel_class as "travelClass",
-           ct.code as "templateCode",
-           ct.name as "templateName",
-           (select count(*)::int from run_seats rs where rs.run_coach_id = rc.id) as seats,
-           (select count(*)::int from seat_segment_claims c
-              join run_seats rs on rs.id = c.run_seat_id
-             where rs.run_coach_id = rc.id) as "claimCount",
-           (select count(distinct c.run_seat_id)::int from seat_segment_claims c
-              join run_seats rs on rs.id = c.run_seat_id
-             where rs.run_coach_id = rc.id and c.booking_id is not null) as "bookedSeats"
-      from run_coaches rc
-      join coach_templates ct on ct.id = rc.template_id
-     where rc.run_id = ${runId}
-     order by rc.position
-  `)) as unknown as AdminRunCoach[];
+  const [stopsResult, coachesResult] = await Promise.all([
+    getDb().execute(sql`
+      select rs.stop_index as "stopIndex",
+             s.code,
+             s.name,
+             rs.scheduled_offset_minutes as "offsetMinutes",
+             rs.distance_km as "distanceKm"
+        from route_stops rs
+        join stations s on s.id = rs.station_id
+       where rs.route_id = ${run.routeId}
+       order by rs.stop_index
+    `),
+    getDb().execute(sql`
+      select rc.id,
+             rc.coach_code as "coachCode",
+             rc.position,
+             rc.travel_class as "travelClass",
+             ct.code as "templateCode",
+             ct.name as "templateName",
+             (select count(*)::int from run_seats rs where rs.run_coach_id = rc.id) as seats,
+             (select count(*)::int from seat_segment_claims c
+                join run_seats rs on rs.id = c.run_seat_id
+               where rs.run_coach_id = rc.id) as "claimCount",
+             (select count(distinct c.run_seat_id)::int from seat_segment_claims c
+                join run_seats rs on rs.id = c.run_seat_id
+               where rs.run_coach_id = rc.id and c.booking_id is not null) as "bookedSeats"
+        from run_coaches rc
+        join coach_templates ct on ct.id = rc.template_id
+       where rc.run_id = ${runId}
+       order by rc.position
+    `),
+  ]);
+  const stops = stopsResult as unknown as AdminRunDetail["stops"];
+  const coaches = coachesResult as unknown as AdminRunCoach[];
 
   return { run, stops, coaches };
 }
@@ -318,7 +428,14 @@ export type AdminFareRow = {
   updatedAt: Date;
 };
 
-export async function getAdminFares(): Promise<AdminFareRow[]> {
+export async function getAdminFares(options: {
+  routeId?: string;
+  limit?: number;
+} = {}): Promise<AdminFareRow[]> {
+  const limit = Math.min(500, Math.max(1, options.limit ?? 200));
+  const where = options.routeId
+    ? sql`f.route_id = ${options.routeId}::uuid`
+    : sql`true`;
   return (await getDb().execute(sql`
     select f.id,
            f.route_id as "routeId",
@@ -331,7 +448,14 @@ export async function getAdminFares(): Promise<AdminFareRow[]> {
            ts.code as "toCode",
            f.amount_paise as "amountPaise",
            f.updated_at as "updatedAt"
-      from fares f
+      from (
+        select id, route_id, travel_class, from_stop_index, to_stop_index,
+               amount_paise, updated_at
+          from fares
+         where ${where}
+         order by route_id, travel_class, from_stop_index, to_stop_index
+         limit ${limit}
+      ) f
       join routes r on r.id = f.route_id
       join route_stops rfs on rfs.route_id = r.id and rfs.stop_index = f.from_stop_index
       join stations fs on fs.id = rfs.station_id
@@ -339,6 +463,14 @@ export async function getAdminFares(): Promise<AdminFareRow[]> {
       join stations ts on ts.id = rts.station_id
      order by r.code, f.travel_class, f.from_stop_index, f.to_stop_index
   `)) as unknown as AdminFareRow[];
+}
+
+export async function getAdminFareTotal(routeId?: string): Promise<number> {
+  const where = routeId ? sql`route_id = ${routeId}::uuid` : sql`true`;
+  const rows = (await getDb().execute(sql`
+    select count(*)::int as total from fares where ${where}
+  `)) as unknown as Array<{ total: number }>;
+  return rows[0]?.total ?? 0;
 }
 
 export type AdminAuditRow = {

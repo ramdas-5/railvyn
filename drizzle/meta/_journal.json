@@ -15,6 +15,20 @@
       "when": 1793807956834,
       "tag": "0001_icy_solo",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797494119490,
+      "tag": "0002_sturdy_triathlon",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797496117805,
+      "tag": "0003_perf_indexes",
+      "breakpoints": true
     }
   ]
 }

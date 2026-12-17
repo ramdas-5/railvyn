@@ -12,10 +12,12 @@ import { getSessionUser } from "@/lib/auth";
 import { canOperateTrain } from "@/lib/permissions";
 import { getAdminRunDetail } from "@/lib/queries/admin";
 import {
-  getAvailableSeatsForLeg,
+  availableSeatsByLeg,
   getOperatorRunBookings,
   getOperatorRunDisruptions,
   getOperatorRunHolds,
+  loadRunSeatSnapshot,
+  operatorLegKey,
 } from "@/lib/queries/operator";
 import { getRunCoachMatrix, getRunSegmentOccupancy } from "@/lib/domain/analytics";
 import {
@@ -68,27 +70,35 @@ export default async function OperatorRunConsolePage({
     );
   }
 
-  const [bookings, holds, incidents, segments, matrix] = await Promise.all([
+  const [bookings, holds, incidents, segments, matrix, seatSnapshot] = await Promise.all([
     getOperatorRunBookings(runId),
     getOperatorRunHolds(runId),
     getOperatorRunDisruptions(runId),
     getRunSegmentOccupancy(runId),
     getRunCoachMatrix(runId),
+    loadRunSeatSnapshot(runId),
   ]);
 
   const confirmed = bookings.filter((booking) => booking.status === "confirmed");
+  const seatsByLeg = availableSeatsByLeg(
+    seatSnapshot,
+    confirmed.map((booking) => ({
+      travelClass: booking.travelClass,
+      fromStopIndex: booking.fromStopIndex,
+      toStopIndex: booking.toStopIndex,
+    })),
+  );
   const seatsByBooking = new Map(
-    await Promise.all(
-      confirmed.map(async (booking) => {
-        const seats = await getAvailableSeatsForLeg(
-          runId,
-          booking.travelClass,
-          booking.fromStopIndex,
-          booking.toStopIndex,
-        );
-        return [booking.id, seats] as const;
-      }),
-    ),
+    confirmed.map((booking) => [
+      booking.id,
+      seatsByLeg.get(
+        operatorLegKey({
+          travelClass: booking.travelClass,
+          fromStopIndex: booking.fromStopIndex,
+          toStopIndex: booking.toStopIndex,
+        }),
+      ) ?? [],
+    ]),
   );
 
   const capacity = matrix.coaches.reduce((total, coach) => total + coach.capacity, 0);

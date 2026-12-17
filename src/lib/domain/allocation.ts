@@ -446,22 +446,23 @@ async function loadHoldOutcome(holdId: string, executor?: DbExecutor): Promise<H
     .limit(1);
   if (!hold) throw new NotFoundError("That seat hold no longer exists.");
 
-  const seats = await db
-    .select({
-      runSeatId: runSeats.id,
-      coachCode: runCoaches.coachCode,
-      coachPosition: runCoaches.position,
-      seatNumber: runSeats.seatNumber,
-      berthType: runSeats.berthType,
-      isAccessible: runSeats.isAccessible,
-    })
-    .from(holdSeats)
-    .innerJoin(runSeats, eq(holdSeats.runSeatId, runSeats.id))
-    .innerJoin(runCoaches, eq(runSeats.runCoachId, runCoaches.id))
-    .where(eq(holdSeats.holdId, holdId))
-    .orderBy(runCoaches.position, runSeats.seatNumber);
-
-  const run = await loadRunForAllocation(db, hold.runId);
+  const [seats, run] = await Promise.all([
+    db
+      .select({
+        runSeatId: runSeats.id,
+        coachCode: runCoaches.coachCode,
+        coachPosition: runCoaches.position,
+        seatNumber: runSeats.seatNumber,
+        berthType: runSeats.berthType,
+        isAccessible: runSeats.isAccessible,
+      })
+      .from(holdSeats)
+      .innerJoin(runSeats, eq(holdSeats.runSeatId, runSeats.id))
+      .innerJoin(runCoaches, eq(runSeats.runCoachId, runCoaches.id))
+      .where(eq(holdSeats.holdId, holdId))
+      .orderBy(runCoaches.position, runSeats.seatNumber),
+    loadRunForAllocation(db, hold.runId),
+  ]);
   const farePerPassengerPaise = await getFarePaise(
     run.routeId,
     hold.travelClass,
@@ -579,8 +580,10 @@ export async function getHoldDetail(holdId: string): Promise<HoldDetail> {
   const db = getDb();
   const [hold] = await db.select().from(seatHolds).where(eq(seatHolds.id, holdId)).limit(1);
   if (!hold) throw new NotFoundError("That seat hold no longer exists.");
-  const outcome = await loadHoldOutcome(hold.id, db);
-  const details = await getRunDetails(hold.runId, db);
+  const [outcome, details] = await Promise.all([
+    loadHoldOutcome(hold.id, db),
+    getRunDetails(hold.runId, db),
+  ]);
   return { hold, outcome, details };
 }
 

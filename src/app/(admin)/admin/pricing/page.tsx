@@ -1,21 +1,50 @@
 import type { Metadata } from "next";
-import { IndianRupee } from "lucide-react";
-import { getAdminFares, getAdminRoutes } from "@/lib/queries/admin";
+import { IndianRupee, Search } from "lucide-react";
+import {
+  getAdminFareTotal,
+  getAdminFares,
+  getAdminRouteOptions,
+  getAdminRoutesPage,
+} from "@/lib/queries/admin";
 import { upsertFareAction } from "@/actions/admin";
 import { formatDate, formatDateTime } from "@/lib/datetime";
 import { formatInr, TRAVEL_CLASS_LABELS } from "@/lib/utils";
 import { PageHeading } from "@/components/layout/page-heading";
 import { EmptyState, Panel, PanelHeader } from "@/components/ui/surfaces";
 import { ActionForm } from "@/components/forms/action-form";
+import { Select } from "@/components/ui/field";
+import { Button } from "@/components/ui/button";
 import { requireAdminPage } from "@/lib/page-auth";
 
 export const metadata: Metadata = { title: "Pricing" };
 export const dynamic = "force-dynamic";
 
-export default async function AdminPricingPage() {
+const FARES_PER_PAGE = 200;
+const ROUTE_REFERENCE_LIMIT = 8;
+
+export default async function AdminPricingPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ route?: string }>;
+}) {
   await requireAdminPage("/admin/pricing");
-  const [routes, fares] = await Promise.all([getAdminRoutes(), getAdminFares()]);
-  const pricedRoutes = routes.filter((route) => route.stops.length >= 2);
+  const params = await searchParams;
+  const routeFilter = typeof params.route === "string" && params.route ? params.route : undefined;
+
+  const [routes, fares, fareTotal, routeReference] = await Promise.all([
+    getAdminRouteOptions(),
+    getAdminFares({ routeId: routeFilter, limit: FARES_PER_PAGE }),
+    getAdminFareTotal(routeFilter),
+    getAdminRoutesPage({
+      routeId: routeFilter,
+      page: 1,
+      pageSize: routeFilter ? 1 : ROUTE_REFERENCE_LIMIT,
+    }),
+  ]);
+  const pricedRoutes = routes.filter((route) => route.stopCount >= 2);
+  const selectedRoute = routeFilter
+    ? routes.find((route) => route.id === routeFilter)
+    : undefined;
 
   return (
     <div className="space-y-6">
@@ -44,7 +73,7 @@ export default async function AdminPricingPage() {
                 colSpan: 2,
                 options: pricedRoutes.map((route) => ({
                   value: route.id,
-                  label: `${route.code} — ${route.name} (${route.stops.length} stops)`,
+                  label: `${route.code} — ${route.name} (${route.stopCount} stops)`,
                 })),
               },
               {
@@ -93,10 +122,14 @@ export default async function AdminPricingPage() {
       <Panel className="p-5">
         <PanelHeader
           title="Stop index reference"
-          description="Fare ranges use half-open travel segments: a fare from 0 to 3 covers segments 0, 1 and 2."
+          description={
+            selectedRoute
+              ? `${selectedRoute.code} — ${selectedRoute.name}: fare ranges use half-open travel segments.`
+              : `First ${routeReference.routes.length} routes shown. Use the route filter below to inspect a specific route. Fare ranges use half-open travel segments: 0 to 3 covers segments 0, 1 and 2.`
+          }
         />
         <div className="mt-4 grid gap-3 lg:grid-cols-2">
-          {routes.map((route) => (
+          {routeReference.routes.map((route) => (
             <div key={route.id} className="rounded-small border border-line-light p-3">
               <p className="text-sm font-semibold">
                 {route.code}
@@ -125,9 +158,33 @@ export default async function AdminPricingPage() {
       <Panel className="p-5">
         <PanelHeader
           title="Fare table"
-          description={`${fares.length} stored fare${fares.length === 1 ? "" : "s"}.`}
+          description={`Showing ${fares.length} of ${fareTotal} stored fare${fareTotal === 1 ? "" : "s"}${selectedRoute ? ` for ${selectedRoute.code}` : ""}. Up to ${FARES_PER_PAGE} rows are listed at once.`}
           icon={<IndianRupee className="h-4 w-4" />}
         />
+        <form method="get" className="mt-4 flex flex-wrap items-end gap-3" role="search">
+          <div className="min-w-64 flex-1">
+            <label htmlFor="fare-route-filter" className="rv-label">
+              Filter fares by route
+            </label>
+            <Select id="fare-route-filter" name="route" defaultValue={routeFilter ?? ""}>
+              <option value="">All routes (first {FARES_PER_PAGE} fares)</option>
+              {routes.map((route) => (
+                <option key={route.id} value={route.id}>
+                  {route.code} — {route.name}
+                </option>
+              ))}
+            </Select>
+          </div>
+          <Button type="submit" size="md">
+            <Search aria-hidden="true" className="h-4 w-4" />
+            Filter fares
+          </Button>
+          {routeFilter ? (
+            <Button asChild variant="outline" size="md">
+              <a href="/admin/pricing">Clear</a>
+            </Button>
+          ) : null}
+        </form>
         <div className="mt-4">
           {fares.length === 0 ? (
             <EmptyState

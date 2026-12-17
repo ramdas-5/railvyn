@@ -116,10 +116,33 @@ export default async function SearchPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const params = await searchParams;
-  let stations: Awaited<ReturnType<typeof getStations>> = [];
-  try {
-    stations = await getStations();
-  } catch {
+  const from = first(params.from);
+  const to = first(params.to);
+  const rawDate = first(params.date);
+  const date = rawDate ?? addDaysToIsoDate(todayInAppZone(), 1);
+  const classParam = first(params.travelClass) ?? "any";
+  const passengers = Number(first(params.passengers) ?? 1) || 1;
+  const travelClass = travelClassSchema.safeParse(classParam);
+
+  const attempted = Boolean(from && to && rawDate);
+
+  // Station options and journey results are independent: fetch them together
+  // instead of paying for two sequential database rounds.
+  const stationsPromise = getStations().catch(() => null);
+  const searchPromise = attempted
+    ? searchJourneys({
+        fromStationId: from!,
+        toStationId: to!,
+        serviceDate: date,
+        travelClass: travelClass.success ? (travelClass.data as TravelClass) : "any",
+        passengers,
+      })
+        .then((results) => ({ results, error: null as string | null }))
+        .catch((caught) => ({ results: [] as JourneySearchResult[], error: toUserMessage(caught) }))
+    : Promise.resolve({ results: [] as JourneySearchResult[], error: null as string | null });
+
+  const [stations, search] = await Promise.all([stationsPromise, searchPromise]);
+  if (!stations) {
     return (
       <div className="mx-auto max-w-6xl px-4 py-12 sm:px-6">
         <DatabaseNotice />
@@ -127,30 +150,8 @@ export default async function SearchPage({
     );
   }
 
-  const from = first(params.from);
-  const to = first(params.to);
-  const date = first(params.date) ?? addDaysToIsoDate(todayInAppZone(), 1);
-  const classParam = first(params.travelClass) ?? "any";
-  const passengers = Number(first(params.passengers) ?? 1) || 1;
-  const travelClass = travelClassSchema.safeParse(classParam);
-
-  let results: JourneySearchResult[] = [];
-  let error: string | null = null;
-  const attempted = Boolean(from && to && first(params.date));
-
-  if (from && to) {
-    try {
-      results = await searchJourneys({
-        fromStationId: from,
-        toStationId: to,
-        serviceDate: date,
-        travelClass: travelClass.success ? (travelClass.data as TravelClass) : "any",
-        passengers,
-      });
-    } catch (caught) {
-      error = toUserMessage(caught);
-    }
-  }
+  const results = search.results;
+  const error = search.error;
 
   const fromStation = stations.find((station) => station.id === from);
   const toStation = stations.find((station) => station.id === to);

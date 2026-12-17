@@ -3,7 +3,6 @@ import { notFound } from "next/navigation";
 import type { Metadata } from "next";
 import { ArrowRight, Info, TriangleAlert } from "lucide-react";
 import { getSeatMapForLeg } from "@/lib/domain/availability";
-import { getFarePaise } from "@/lib/domain/fare";
 import { getSessionUser } from "@/lib/auth";
 import { formatDate, formatTime } from "@/lib/datetime";
 import { TRAVEL_CLASS_LABELS } from "@/lib/utils";
@@ -57,6 +56,8 @@ export default async function SeatSelectionPage({
     );
   }
 
+  const sessionPromise = getSessionUser();
+
   let data: Awaited<ReturnType<typeof getSeatMapForLeg>>;
   try {
     data = await getSeatMapForLeg(runId, from, to, classResult.data);
@@ -73,15 +74,8 @@ export default async function SeatSelectionPage({
     );
   }
 
-  let farePerPassengerPaise: number;
-  try {
-    farePerPassengerPaise = await getFarePaise(
-      data.details.route.id,
-      classResult.data,
-      from,
-      to,
-    );
-  } catch {
+  const farePerPassengerPaise = data.faresByClass.get(classResult.data);
+  if (farePerPassengerPaise === undefined) {
     return (
       <div className="mx-auto max-w-4xl px-4 py-16 sm:px-6">
         <Alert tone="warning" title="No fare configured">
@@ -92,7 +86,7 @@ export default async function SeatSelectionPage({
     );
   }
 
-  const session = await getSessionUser();
+  const session = await sessionPromise;
   const fromStop = data.details.stops[from];
   const toStop = data.details.stops[to];
   if (!fromStop || !toStop) notFound();

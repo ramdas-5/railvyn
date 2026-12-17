@@ -1,6 +1,11 @@
+import Link from "next/link";
 import type { Metadata } from "next";
-import { Map, Plus, TrainFront } from "lucide-react";
-import { getAdminRoutes, getAdminStations } from "@/lib/queries/admin";
+import { Map, Plus, Search, TrainFront } from "lucide-react";
+import {
+  getAdminRouteOptions,
+  getAdminRoutesPage,
+  getAdminStations,
+} from "@/lib/queries/admin";
 import {
   addRouteStopAction,
   createRouteAction,
@@ -9,17 +14,52 @@ import {
 import { PageHeading } from "@/components/layout/page-heading";
 import { EmptyState, Panel, PanelHeader } from "@/components/ui/surfaces";
 import { ActionForm } from "@/components/forms/action-form";
+import { Input } from "@/components/ui/field";
+import { Button } from "@/components/ui/button";
 import { requireAdminPage } from "@/lib/page-auth";
 
 export const metadata: Metadata = { title: "Network" };
 export const dynamic = "force-dynamic";
 
-export default async function AdminNetworkPage() {
+const ROUTES_PER_PAGE = 8;
+const STATIONS_SHOWN = 60;
+
+export default async function AdminNetworkPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ q?: string; sq?: string; page?: string }>;
+}) {
   await requireAdminPage("/admin/network");
-  const [stations, routes] = await Promise.all([
+  const params = await searchParams;
+  const q = String(params.q ?? "").trim();
+  const stationQuery = String(params.sq ?? "").trim();
+  const page = Math.max(1, Number(params.page ?? 1) || 1);
+
+  const [stations, routePage, routeOptions] = await Promise.all([
     getAdminStations(),
-    getAdminRoutes(),
+    getAdminRoutesPage({ q, page, pageSize: ROUTES_PER_PAGE }),
+    getAdminRouteOptions(),
   ]);
+
+  const stationNeedle = stationQuery.toLowerCase();
+  const matchingStations = stationNeedle
+    ? stations.filter((station) =>
+        [station.code, station.name, station.city, station.state].some((value) =>
+          value.toLowerCase().includes(stationNeedle),
+        ),
+      )
+    : stations;
+  const stationRows = matchingStations.slice(0, STATIONS_SHOWN);
+  const totalPages = Math.max(1, Math.ceil(routePage.total / routePage.pageSize));
+
+  const hrefForPage = (target: number) => {
+    const sp = new URLSearchParams();
+    if (q) sp.set("q", q);
+    if (stationQuery) sp.set("sq", stationQuery);
+    if (target > 1) sp.set("page", String(target));
+    const qs = sp.toString();
+    return qs ? `/admin/network?${qs}` : "/admin/network";
+  };
 
   return (
     <div className="space-y-6">
@@ -78,9 +118,87 @@ export default async function AdminNetworkPage() {
 
       <Panel className="p-5">
         <PanelHeader
-          title="Stations"
-          description={`${stations.length} station${stations.length === 1 ? "" : "s"} in the network.`}
+          title="Append a stop"
+          description={`Choose a route and append its next stop. Distance and scheduled offset must both increase. ${routeOptions.length} route${routeOptions.length === 1 ? "" : "s"} available.`}
+          icon={<Plus className="h-4 w-4" />}
         />
+        <div className="mt-4 max-w-3xl">
+          <ActionForm
+            action={addRouteStopAction}
+            submitLabel="Append stop"
+            fields={[
+              {
+                name: "routeId",
+                label: "Route",
+                type: "select",
+                required: true,
+                colSpan: 2,
+                options: routeOptions.map((route) => ({
+                  value: route.id,
+                  label: `${route.code} — ${route.name} (${route.stopCount} stops)`,
+                })),
+              },
+              {
+                name: "stationId",
+                label: "Station",
+                type: "select",
+                required: true,
+                colSpan: 2,
+                options: stations.map((station) => ({
+                  value: station.id,
+                  label: `${station.code} — ${station.name}`,
+                })),
+              },
+              {
+                name: "distanceKm",
+                label: "Cumulative distance (km)",
+                type: "number",
+                min: 0,
+                required: true,
+                help: "Must be greater than the route's current last stop distance.",
+              },
+              {
+                name: "scheduledOffsetMinutes",
+                label: "Offset from departure (min)",
+                type: "number",
+                min: 0,
+                required: true,
+                help: "Must be greater than the route's current last offset.",
+              },
+            ]}
+          />
+        </div>
+      </Panel>
+
+      <Panel className="p-5">
+        <PanelHeader
+          title="Stations"
+          description={`${matchingStations.length} of ${stations.length} station${stations.length === 1 ? "" : "s"} shown${stationQuery ? ` for “${stationQuery}”` : ""}. Showing up to ${STATIONS_SHOWN}.`}
+        />
+        <form method="get" className="mt-4 flex flex-wrap items-end gap-3" role="search">
+          <div className="min-w-64 flex-1">
+            <label htmlFor="network-station-search" className="rv-label">
+              Search stations
+            </label>
+            <Input
+              id="network-station-search"
+              name="sq"
+              defaultValue={stationQuery}
+              placeholder="Code, name, city or state"
+              type="search"
+            />
+          </div>
+          {q ? <input type="hidden" name="q" value={q} /> : null}
+          <Button type="submit" size="md">
+            <Search aria-hidden="true" className="h-4 w-4" />
+            Search stations
+          </Button>
+          {stationQuery ? (
+            <Button asChild variant="outline" size="md">
+              <a href={q ? `/admin/network?q=${encodeURIComponent(q)}` : "/admin/network"}>Clear</a>
+            </Button>
+          ) : null}
+        </form>
         {stations.length === 0 ? (
           <div className="mt-4">
             <EmptyState
@@ -89,6 +207,10 @@ export default async function AdminNetworkPage() {
               icon={<Map className="h-5 w-5" />}
             />
           </div>
+        ) : stationRows.length === 0 ? (
+          <p className="mt-4 rounded-small border border-dashed border-line-light p-4 text-sm text-ink-muted">
+            No stations match that search.
+          </p>
         ) : (
           <div className="rv-scroll mt-4">
             <table className="w-full min-w-[34rem] text-left text-sm">
@@ -103,7 +225,7 @@ export default async function AdminNetworkPage() {
                 </tr>
               </thead>
               <tbody>
-                {stations.map((station) => (
+                {stationRows.map((station) => (
                   <tr key={station.id} className="border-t border-line-light/70">
                     <td className="rv-mono py-2.5 font-semibold">{station.code}</td>
                     <td className="py-2.5">{station.name}</td>
@@ -118,17 +240,72 @@ export default async function AdminNetworkPage() {
         )}
       </Panel>
 
+      <Panel className="p-5">
+        <PanelHeader
+          title="Routes"
+          description={`${routePage.total} route${routePage.total === 1 ? "" : "s"}${q ? ` matching “${q}”` : ""}. Showing page ${routePage.page} of ${totalPages}.`}
+          icon={<TrainFront className="h-4 w-4" />}
+        />
+        <form method="get" className="mt-4 flex flex-wrap items-end gap-3" role="search">
+          <div className="min-w-64 flex-1">
+            <label htmlFor="network-route-search" className="rv-label">
+              Search routes
+            </label>
+            <Input
+              id="network-route-search"
+              name="q"
+              defaultValue={q}
+              placeholder="Route code or name"
+              type="search"
+            />
+          </div>
+          {stationQuery ? <input type="hidden" name="sq" value={stationQuery} /> : null}
+          <Button type="submit" size="md">
+            <Search aria-hidden="true" className="h-4 w-4" />
+            Search routes
+          </Button>
+          {q ? (
+            <Button asChild variant="outline" size="md">
+              <a href={stationQuery ? `/admin/network?sq=${encodeURIComponent(stationQuery)}` : "/admin/network"}>
+                Clear
+              </a>
+            </Button>
+          ) : null}
+        </form>
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="text-ink-muted">
+            Page {routePage.page} of {totalPages}
+          </span>
+          <div className="flex items-center gap-2">
+            {routePage.page > 1 ? (
+              <Button asChild variant="outline" size="sm">
+                <Link href={hrefForPage(routePage.page - 1)}>Previous</Link>
+              </Button>
+            ) : null}
+            {routePage.page < totalPages ? (
+              <Button asChild variant="outline" size="sm">
+                <Link href={hrefForPage(routePage.page + 1)}>Next</Link>
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      </Panel>
+
       <div className="space-y-4">
-        {routes.length === 0 ? (
+        {routePage.routes.length === 0 ? (
           <Panel className="p-5">
             <EmptyState
-              title="No routes yet"
-              description="Create a route, then append its stops in travel order."
+              title={routePage.total === 0 ? "No routes yet" : "No routes on this page"}
+              description={
+                routePage.total === 0
+                  ? "Create a route, then append its stops in travel order."
+                  : "Go back to the first page or search for another route code."
+              }
               icon={<TrainFront className="h-5 w-5" />}
             />
           </Panel>
         ) : (
-          routes.map((route) => (
+          routePage.routes.map((route) => (
             <Panel key={route.id} className="p-5">
               <PanelHeader
                 title={
@@ -163,55 +340,9 @@ export default async function AdminNetworkPage() {
                 </ol>
               ) : (
                 <p className="mt-4 rounded-small border border-dashed border-line-light p-4 text-sm text-ink-muted">
-                  No stops yet. Add the first station below.
+                  No stops yet. Use “Append a stop” above to add the first station.
                 </p>
               )}
-
-              <div id={`route-${route.id}`} className="mt-5 border-t border-line-light/70 pt-4">
-                <h3 className="flex items-center gap-2 text-sm font-semibold">
-                  <Plus aria-hidden="true" className="h-4 w-4" />
-                  Append the next stop
-                </h3>
-                <p className="mt-1 text-xs text-ink-muted">
-                  Distance and scheduled offset must both increase. The next stop index will be{" "}
-                  <span className="rv-mono font-semibold">{route.stops.length}</span>.
-                </p>
-                <div className="mt-3">
-                  <ActionForm
-                    action={addRouteStopAction}
-                    hidden={{ routeId: route.id }}
-                    submitLabel="Append stop"
-                    fields={[
-                      {
-                        name: "stationId",
-                        label: "Station",
-                        type: "select",
-                        required: true,
-                        options: stations.map((station) => ({
-                          value: station.id,
-                          label: `${station.code} — ${station.name}`,
-                        })),
-                      },
-                      {
-                        name: "distanceKm",
-                        label: "Cumulative distance (km)",
-                        type: "number",
-                        min: 0,
-                        required: true,
-                        defaultValue: route.stops.at(-1)?.distanceKm ?? 0,
-                      },
-                      {
-                        name: "scheduledOffsetMinutes",
-                        label: "Offset from departure (min)",
-                        type: "number",
-                        min: 0,
-                        required: true,
-                        defaultValue: route.stops.at(-1)?.offsetMinutes ?? 0,
-                      },
-                    ]}
-                  />
-                </div>
-              </div>
             </Panel>
           ))
         )}

@@ -29,12 +29,20 @@ export async function getSystemKpis(executor?: DbExecutor): Promise<SystemKpis> 
       (
         select coalesce(round(100.0 * count(c.id) /
           nullif((
-            select sum(capacity * segments)
-            from (
-              select (select count(*) from run_seats rs join run_coaches rc on rc.id = rs.run_coach_id where rc.run_id = tr.id)::int as capacity,
-                     greatest((select count(*) - 1 from route_stops rs2 join trains t2 on t2.route_id = rs2.route_id where t2.id = tr.train_id), 0)::int as segments
-              from train_runs tr
-            ) caps
+            select coalesce(sum(cap.capacity * greatest(sc.stop_count - 1, 0)), 0)
+            from train_runs tr
+            join trains t on t.id = tr.train_id
+            join (
+              select route_id, count(*)::int as stop_count
+              from route_stops
+              group by route_id
+            ) sc on sc.route_id = t.route_id
+            join (
+              select rc.run_id, count(rs.id)::int as capacity
+              from run_coaches rc
+              join run_seats rs on rs.run_coach_id = rc.id
+              group by rc.run_id
+            ) cap on cap.run_id = tr.id
           ), 0), 1), 0)::numeric(10,1)
         from seat_segment_claims c
         where c.booking_id is not null
@@ -91,28 +99,30 @@ export async function getRunSegmentOccupancy(runId: string, executor?: DbExecuto
     offsetMinutes: number;
   }>;
 
-  const rows = (await db.execute(sql`
-    select c.segment_index as "segmentIndex",
-           count(*)::int as "bookedSeats",
-           count(distinct c.booking_id)::int as "bookings"
-    from seat_segment_claims c
-    join run_seats rs on rs.id = c.run_seat_id
-    join run_coaches rc on rc.id = rs.run_coach_id
-    where rc.run_id = ${runId} and c.booking_id is not null
-    group by c.segment_index
-    order by c.segment_index
-  `)) as unknown as Array<{ segmentIndex: number; bookedSeats: number; bookings: number }>;
-
-  const capacityRows = (await db.execute(sql`
-    select count(*)::int as "seats"
-    from run_seats rs
-    join run_coaches rc on rc.id = rs.run_coach_id
-    where rc.run_id = ${runId}
-  `)) as unknown as Array<{ seats: number }>;
+  const [rows, capacityRows] = await Promise.all([
+    db.execute(sql`
+      select c.segment_index as "segmentIndex",
+             count(*)::int as "bookedSeats",
+             count(distinct c.booking_id)::int as "bookings"
+      from seat_segment_claims c
+      join run_seats rs on rs.id = c.run_seat_id
+      join run_coaches rc on rc.id = rs.run_coach_id
+      where rc.run_id = ${runId} and c.booking_id is not null
+      group by c.segment_index
+      order by c.segment_index
+    `) as unknown as Promise<Array<{ segmentIndex: number; bookedSeats: number; bookings: number }>>,
+    db.execute(sql`
+      select count(*)::int as "seats"
+      from run_seats rs
+      join run_coaches rc on rc.id = rs.run_coach_id
+      where rc.run_id = ${runId}
+    `) as unknown as Promise<Array<{ seats: number }>>,
+  ]);
   const capacity = capacityRows[0]?.seats ?? 0;
+  const occupancyBySegment = new Map(rows.map((row) => [row.segmentIndex, row] as const));
 
   return stops.slice(0, -1).map((stop, index) => {
-    const occupancy = rows.find((row) => row.segmentIndex === index);
+    const occupancy = occupancyBySegment.get(index);
     const bookedSeats = occupancy?.bookedSeats ?? 0;
     return {
       segmentIndex: index,
@@ -129,51 +139,52 @@ export async function getRunSegmentOccupancy(runId: string, executor?: DbExecuto
 /** Coach × segment occupancy matrix (confirmed bookings only). */
 export async function getRunCoachMatrix(runId: string, executor?: DbExecutor) {
   const db = executor ?? getDb();
-  const runRows = await db
-    .select({
-      routeId: trains.routeId,
-      stopCount: sql<number>`(select count(*)::int from route_stops where route_id = ${trains.routeId})`,
-    })
-    .from(trainRuns)
-    .innerJoin(trains, eq(trainRuns.trainId, trains.id))
-    .where(eq(trainRuns.id, runId))
-    .limit(1);
+  const [runRows, coaches, cells] = await Promise.all([
+    db
+      .select({
+        routeId: trains.routeId,
+        stopCount: sql<number>`(select count(*)::int from route_stops where route_id = ${trains.routeId})`,
+      })
+      .from(trainRuns)
+      .innerJoin(trains, eq(trainRuns.trainId, trains.id))
+      .where(eq(trainRuns.id, runId))
+      .limit(1),
+    db
+      .select({
+        coachId: runCoaches.id,
+        code: runCoaches.coachCode,
+        travelClass: runCoaches.travelClass,
+        capacity: sql<number>`count(${runSeats.id})::int`,
+      })
+      .from(runCoaches)
+      .leftJoin(runSeats, eq(runSeats.runCoachId, runCoaches.id))
+      .where(eq(runCoaches.runId, runId))
+      .groupBy(runCoaches.id)
+      .orderBy(runCoaches.position),
+    db.execute(sql`
+      select rc.id as "coachId",
+             c.segment_index as "segmentIndex",
+             count(*)::int as "bookedSeats"
+      from seat_segment_claims c
+      join run_seats rs on rs.id = c.run_seat_id
+      join run_coaches rc on rc.id = rs.run_coach_id
+      where rc.run_id = ${runId} and c.booking_id is not null
+      group by rc.id, c.segment_index
+    `) as unknown as Promise<Array<{ coachId: string; segmentIndex: number; bookedSeats: number }>>,
+  ]);
 
-  const coaches = await db
-    .select({
-      coachId: runCoaches.id,
-      code: runCoaches.coachCode,
-      travelClass: runCoaches.travelClass,
-      capacity: sql<number>`count(${runSeats.id})::int`,
-    })
-    .from(runCoaches)
-    .leftJoin(runSeats, eq(runSeats.runCoachId, runCoaches.id))
-    .where(eq(runCoaches.runId, runId))
-    .groupBy(runCoaches.id)
-    .orderBy(runCoaches.position);
-
-  const cells = (await db.execute(sql`
-    select rc.id as "coachId",
-           c.segment_index as "segmentIndex",
-           count(*)::int as "bookedSeats"
-    from seat_segment_claims c
-    join run_seats rs on rs.id = c.run_seat_id
-    join run_coaches rc on rc.id = rs.run_coach_id
-    where rc.run_id = ${runId} and c.booking_id is not null
-    group by rc.id, c.segment_index
-  `)) as unknown as Array<{ coachId: string; segmentIndex: number; bookedSeats: number }>;
-
+  const cellByKey = new Map(
+    cells.map((cell) => [`${cell.coachId}|${cell.segmentIndex}`, cell.bookedSeats] as const),
+  );
   const segmentCount = Math.max(0, (runRows[0]?.stopCount ?? 1) - 1);
   return {
     segmentCount,
     coaches: coaches.map((coach) => ({
       ...coach,
-      segments: Array.from({ length: segmentCount }, (_, index) => {
-        const cell = cells.find(
-          (entry) => entry.coachId === coach.coachId && entry.segmentIndex === index,
-        );
-        return cell?.bookedSeats ?? 0;
-      }),
+      segments: Array.from(
+        { length: segmentCount },
+        (_, index) => cellByKey.get(`${coach.coachId}|${index}`) ?? 0,
+      ),
     })),
   };
 }
@@ -192,17 +203,20 @@ export async function getBookingsTrend() {
 
 export async function getClassUtilisation() {
   const rows = (await getDb().execute(sql`
+    with revenue as (
+      select travel_class, sum(total_fare_paise)::bigint as total
+      from bookings
+      where status = 'confirmed'
+      group by travel_class
+    )
     select rc.travel_class as "travelClass",
            count(distinct rs.id)::int as "seats",
            count(c.id) filter (where c.booking_id is not null)::int as "segmentClaims",
-           (
-             select coalesce(sum(b.total_fare_paise), 0)::bigint
-             from bookings b
-             where b.status = 'confirmed' and b.travel_class = rc.travel_class
-           ) as "revenuePaise"
+           coalesce(max(rev.total), 0) as "revenuePaise"
     from run_coaches rc
     join run_seats rs on rs.run_coach_id = rc.id
     left join seat_segment_claims c on c.run_seat_id = rs.id
+    left join revenue rev on rev.travel_class = rc.travel_class
     group by rc.travel_class
     order by rc.travel_class
   `)) as unknown as Array<Record<string, unknown>>;

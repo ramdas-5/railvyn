@@ -18,7 +18,7 @@ const DISTANCE_RATES: Record<
   chair: { basePaise: 30_000, perKmPaise: 55 },
 };
 
-function distanceFare(distanceKm: number, travelClass: TravelClass): number {
+export function distanceFare(distanceKm: number, travelClass: TravelClass): number {
   const rate = DISTANCE_RATES[travelClass];
   const raw = rate.basePaise + rate.perKmPaise * Math.max(0, distanceKm);
   return Math.max(5_000, Math.round(raw / 500) * 500);

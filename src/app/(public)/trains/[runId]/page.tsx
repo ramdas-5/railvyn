@@ -1,3 +1,4 @@
+
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import type { Metadata } from "next";
@@ -11,10 +12,9 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import {
-  getClassAvailability,
-  getRunDetails,
+  getRunDetailsWithLeg,
+  getRunSummary,
 } from "@/lib/domain/availability";
-import { getFarePaise } from "@/lib/domain/fare";
 import { formatDate, formatDuration, formatTime } from "@/lib/datetime";
 import { formatInr, TRAVEL_CLASS_LABELS, TRAVEL_CLASS_SHORT } from "@/lib/utils";
 import { JourneyTimeline } from "@/components/booking/journey-timeline";
@@ -32,8 +32,8 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   try {
     const { runId } = await params;
-    const details = await getRunDetails(runId);
-    return { title: `${details.train.name} · ${details.train.code}` };
+    const summary = await getRunSummary(runId);
+    return { title: `${summary.trainName} · ${summary.trainCode}` };
   } catch {
     return { title: "Train run" };
   }
@@ -54,22 +54,20 @@ export default async function RunDetailsPage({
 }) {
   const { runId } = await params;
   const query = await searchParams;
-  let details;
-  try {
-    details = await getRunDetails(runId);
-  } catch {
+  const runData = await getRunDetailsWithLeg(
+    runId,
+    num(query.from, 0),
+    num(query.to, Number.MAX_SAFE_INTEGER),
+  ).catch(() => {
     notFound();
-  }
-
+  });
+  const { details, availability, fromStopIndex: from, toStopIndex: to } = runData;
   const lastIndex = details.stops.length - 1;
-  const from = Math.min(Math.max(0, num(query.from, 0)), lastIndex - 1);
-  const to = Math.min(Math.max(from + 1, num(query.to, lastIndex)), lastIndex);
   const requestedClass = travelClassSchema.safeParse(
     Array.isArray(query.travelClass) ? query.travelClass[0] : query.travelClass,
   );
   const passengers = Math.max(1, Math.min(6, num(query.passengers, 1)));
 
-  const availability = await getClassAvailability(runId, from, to);
   const fromStop = details.stops[from]!;
   const toStop = details.stops[to]!;
   const duration = toStop.offsetMinutes - fromStop.offsetMinutes;
@@ -77,17 +75,10 @@ export default async function RunDetailsPage({
     new Date(details.run.departureAt).getTime() + duration * 60_000,
   );
 
-  const classes = await Promise.all(
-    availability.map(async (entry) => {
-      let farePaise: number | null = null;
-      try {
-        farePaise = await getFarePaise(details.route.id, entry.travelClass, from, to);
-      } catch {
-        farePaise = null;
-      }
-      return { ...entry, farePaise };
-    }),
-  );
+  const classes = availability.map((entry) => ({
+    ...entry,
+    farePaise: runData.faresByClass.get(entry.travelClass) ?? null,
+  }));
 
   const cancelled = details.run.status === "cancelled";
 

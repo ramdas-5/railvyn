@@ -16,7 +16,7 @@ import {
   loadRunForAllocation,
   lockRun,
 } from "./allocation";
-import { getPolicies } from "@/lib/settings";
+import { getPolicies, type Policies } from "@/lib/settings";
 import { generateIdempotencyKey } from "./reference";
 
 export type JoinWaitlistInput = {
@@ -64,32 +64,33 @@ export async function joinWaitlist(input: JoinWaitlistInput) {
     throw new ValidationError("That class is not offered on this run.");
   }
 
-  const [existing] = await db
-    .select()
-    .from(waitlistEntries)
-    .where(
-      and(
-        eq(waitlistEntries.userId, input.userId),
-        eq(waitlistEntries.runId, input.runId),
-        eq(waitlistEntries.travelClass, input.travelClass),
-        eq(waitlistEntries.fromStopIndex, input.fromStopIndex),
-        eq(waitlistEntries.toStopIndex, input.toStopIndex),
-        sql`${waitlistEntries.status} in ('waiting', 'offered')`,
+  const [[existing], [positionRow]] = await Promise.all([
+    db
+      .select()
+      .from(waitlistEntries)
+      .where(
+        and(
+          eq(waitlistEntries.userId, input.userId),
+          eq(waitlistEntries.runId, input.runId),
+          eq(waitlistEntries.travelClass, input.travelClass),
+          eq(waitlistEntries.fromStopIndex, input.fromStopIndex),
+          eq(waitlistEntries.toStopIndex, input.toStopIndex),
+          sql`${waitlistEntries.status} in ('waiting', 'offered')`,
+        ),
+      )
+      .limit(1),
+    db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(waitlistEntries)
+      .where(
+        and(
+          eq(waitlistEntries.runId, input.runId),
+          eq(waitlistEntries.travelClass, input.travelClass),
+          sql`${waitlistEntries.status} in ('waiting', 'offered')`,
+        ),
       ),
-    )
-    .limit(1);
+  ]);
   if (existing) return { entry: existing, created: false };
-
-  const [positionRow] = await db
-    .select({ count: sql<number>`count(*)::int` })
-    .from(waitlistEntries)
-    .where(
-      and(
-        eq(waitlistEntries.runId, input.runId),
-        eq(waitlistEntries.travelClass, input.travelClass),
-        sql`${waitlistEntries.status} in ('waiting', 'offered')`,
-      ),
-    );
 
   const [entry] = await db
     .insert(waitlistEntries)
@@ -136,8 +137,10 @@ export async function promoteWaitlist(
     offerTtlSeconds: number;
     maxSeats: number;
     actorUserId?: string;
+    policies?: Policies;
   },
 ): Promise<{ entryId: string; holdId: string } | null> {
+  const policies = input.policies ?? (await getPolicies());
   const candidates = await tx
     .select()
     .from(waitlistEntries)
@@ -168,7 +171,7 @@ export async function promoteWaitlist(
             actorRole: "waitlist",
           },
           {
-            ...(await getPolicies()),
+            ...policies,
             maxSeatsPerBooking: input.maxSeats,
           },
           {

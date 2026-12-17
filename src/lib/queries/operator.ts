@@ -393,6 +393,108 @@ export type OperatorSeatOption = {
   isAccessible: boolean;
 };
 
+export type OperatorLeg = {
+  travelClass: TravelClass;
+  fromStopIndex: number;
+  toStopIndex: number;
+};
+
+export function operatorLegKey(leg: OperatorLeg): string {
+  return `${leg.travelClass}|${leg.fromStopIndex}|${leg.toStopIndex}`;
+}
+
+export type RunSeatSnapshot = {
+  seats: Array<{
+    id: string;
+    travelClass: TravelClass;
+    coachCode: string;
+    seatNumber: number;
+    berthType: BerthType;
+    isAccessible: boolean;
+  }>;
+  claims: Array<{ runSeatId: string; segmentIndex: number }>;
+};
+
+/**
+ * Loads every seat and live claim on a run in two parallel queries so callers
+ * can compute availability for many legs without issuing one query per booking.
+ */
+export async function loadRunSeatSnapshot(runId: string): Promise<RunSeatSnapshot> {
+  const db = getDb();
+  const [seats, claims] = await Promise.all([
+    db.execute(sql`
+      select rs.id,
+             rc.travel_class as "travelClass",
+             rc.coach_code as "coachCode",
+             rs.seat_number as "seatNumber",
+             rs.berth_type as "berthType",
+             rs.is_accessible as "isAccessible"
+        from run_seats rs
+        join run_coaches rc on rc.id = rs.run_coach_id
+       where rc.run_id = ${runId}
+       order by rc.position, rs.seat_number
+    `) as unknown as Promise<RunSeatSnapshot["seats"]>,
+    db.execute(sql`
+      select c.run_seat_id as "runSeatId",
+             c.segment_index as "segmentIndex"
+        from seat_segment_claims c
+        left join seat_holds h on h.id = c.hold_id
+        join run_seats rs on rs.id = c.run_seat_id
+        join run_coaches rc on rc.id = rs.run_coach_id
+       where rc.run_id = ${runId}
+         and (c.booking_id is not null
+              or (c.hold_id is not null and h.status = 'active' and h.expires_at > now()))
+    `) as unknown as Promise<RunSeatSnapshot["claims"]>,
+  ]);
+  return { seats, claims };
+}
+
+/** Computes free seats for each distinct leg from one in-memory snapshot. */
+export function availableSeatsByLeg(
+  snapshot: RunSeatSnapshot,
+  legs: OperatorLeg[],
+): Map<string, OperatorSeatOption[]> {
+  const claimsBySeat = new Map<string, number[]>();
+  for (const claim of snapshot.claims) {
+    const list = claimsBySeat.get(claim.runSeatId);
+    if (list) list.push(claim.segmentIndex);
+    else claimsBySeat.set(claim.runSeatId, [claim.segmentIndex]);
+  }
+  const seatsByClass = new Map<TravelClass, RunSeatSnapshot["seats"]>();
+  for (const seat of snapshot.seats) {
+    const list = seatsByClass.get(seat.travelClass);
+    if (list) list.push(seat);
+    else seatsByClass.set(seat.travelClass, [seat]);
+  }
+
+  const result = new Map<string, OperatorSeatOption[]>();
+  for (const leg of legs) {
+    const key = operatorLegKey(leg);
+    if (result.has(key)) continue;
+    const seats = seatsByClass.get(leg.travelClass) ?? [];
+    result.set(
+      key,
+      seats
+        .filter((seat) => {
+          const claimed = claimsBySeat.get(seat.id);
+          if (!claimed) return true;
+          return !claimed.some(
+            (segment) =>
+              segment >= leg.fromStopIndex && segment < leg.toStopIndex,
+          );
+        })
+        .map((seat) => ({
+          id: seat.id,
+          coachCode: seat.coachCode,
+          seatNumber: seat.seatNumber,
+          berthType: seat.berthType,
+          isAccessible: seat.isAccessible,
+        })),
+    );
+  }
+  return result;
+}
+
 /** Seats free for one booking's exact leg, usable for controlled reassignment. */
 export async function getAvailableSeatsForLeg(
   runId: string,

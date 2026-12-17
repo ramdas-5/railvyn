@@ -429,6 +429,7 @@ export async function cancelBooking(
           offerTtlSeconds: policies.waitlistOfferTtlSeconds,
           maxSeats: policies.maxSeatsPerBooking,
           actorUserId: input.actorUserId,
+          policies,
         });
         promotedEntryId = promoted?.entryId ?? null;
       });
@@ -473,46 +474,47 @@ export async function getBookingDetail(
     .limit(1);
   if (!row) throw new NotFoundError("That booking could not be found.");
 
-  const stops = await db
-    .select({
-      stopIndex: routeStops.stopIndex,
-      code: stations.code,
-      name: stations.name,
-      offsetMinutes: routeStops.scheduledOffsetMinutes,
-      distanceKm: routeStops.distanceKm,
-    })
-    .from(routeStops)
-    .innerJoin(stations, eq(routeStops.stationId, stations.id))
-    .where(eq(routeStops.routeId, row.route.id))
-    .orderBy(routeStops.stopIndex);
-
-  const seats = await db
-    .select({
-      bookingSeatId: bookingSeats.id,
-      farePaise: bookingSeats.farePaise,
-      passengerId: bookingPassengers.id,
-      fullName: bookingPassengers.fullName,
-      age: bookingPassengers.age,
-      gender: bookingPassengers.gender,
-      position: bookingPassengers.position,
-      seatNumber: runSeats.seatNumber,
-      berthType: runSeats.berthType,
-      isAccessible: runSeats.isAccessible,
-      coachCode: runCoaches.coachCode,
-      coachPosition: runCoaches.position,
-    })
-    .from(bookingSeats)
-    .innerJoin(bookingPassengers, eq(bookingSeats.passengerId, bookingPassengers.id))
-    .innerJoin(runSeats, eq(bookingSeats.runSeatId, runSeats.id))
-    .innerJoin(runCoaches, eq(runSeats.runCoachId, runCoaches.id))
-    .where(eq(bookingSeats.bookingId, bookingId))
-    .orderBy(runCoaches.position, runSeats.seatNumber);
-
-  const [payment] = await db
-    .select()
-    .from(paymentsDemo)
-    .where(eq(paymentsDemo.bookingId, bookingId))
-    .limit(1);
+  const [stops, seats, paymentRows] = await Promise.all([
+    db
+      .select({
+        stopIndex: routeStops.stopIndex,
+        code: stations.code,
+        name: stations.name,
+        offsetMinutes: routeStops.scheduledOffsetMinutes,
+        distanceKm: routeStops.distanceKm,
+      })
+      .from(routeStops)
+      .innerJoin(stations, eq(routeStops.stationId, stations.id))
+      .where(eq(routeStops.routeId, row.route.id))
+      .orderBy(routeStops.stopIndex),
+    db
+      .select({
+        bookingSeatId: bookingSeats.id,
+        farePaise: bookingSeats.farePaise,
+        passengerId: bookingPassengers.id,
+        fullName: bookingPassengers.fullName,
+        age: bookingPassengers.age,
+        gender: bookingPassengers.gender,
+        position: bookingPassengers.position,
+        seatNumber: runSeats.seatNumber,
+        berthType: runSeats.berthType,
+        isAccessible: runSeats.isAccessible,
+        coachCode: runCoaches.coachCode,
+        coachPosition: runCoaches.position,
+      })
+      .from(bookingSeats)
+      .innerJoin(bookingPassengers, eq(bookingSeats.passengerId, bookingPassengers.id))
+      .innerJoin(runSeats, eq(bookingSeats.runSeatId, runSeats.id))
+      .innerJoin(runCoaches, eq(runSeats.runCoachId, runCoaches.id))
+      .where(eq(bookingSeats.bookingId, bookingId))
+      .orderBy(runCoaches.position, runSeats.seatNumber),
+    db
+      .select()
+      .from(paymentsDemo)
+      .where(eq(paymentsDemo.bookingId, bookingId))
+      .limit(1),
+  ]);
+  const payment = paymentRows[0];
 
   const fromStop = stops.find((stop) => stop.stopIndex === row.booking.fromStopIndex);
   const toStop = stops.find((stop) => stop.stopIndex === row.booking.toStopIndex);

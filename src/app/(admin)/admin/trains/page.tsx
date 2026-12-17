@@ -1,18 +1,54 @@
+import Link from "next/link";
 import type { Metadata } from "next";
-import { TrainFront } from "lucide-react";
-import { getAdminRoutes, getAdminTrains } from "@/lib/queries/admin";
+import { Search, TrainFront } from "lucide-react";
+import { getAdminRouteOptions, getAdminTrains } from "@/lib/queries/admin";
 import { createTrainAction } from "@/actions/admin";
 import { PageHeading } from "@/components/layout/page-heading";
 import { Badge, EmptyState, Panel, PanelHeader } from "@/components/ui/surfaces";
 import { ActionForm } from "@/components/forms/action-form";
+import { Input } from "@/components/ui/field";
+import { Button } from "@/components/ui/button";
 import { requireAdminPage } from "@/lib/page-auth";
 
 export const metadata: Metadata = { title: "Trains" };
 export const dynamic = "force-dynamic";
 
-export default async function AdminTrainsPage() {
+const TRAINS_PER_PAGE = 25;
+
+export default async function AdminTrainsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ q?: string; page?: string }>;
+}) {
   await requireAdminPage("/admin/trains");
-  const [trains, routes] = await Promise.all([getAdminTrains(), getAdminRoutes()]);
+  const params = await searchParams;
+  const q = String(params.q ?? "").trim();
+  const page = Math.max(1, Number(params.page ?? 1) || 1);
+
+  const [trains, routes] = await Promise.all([getAdminTrains(), getAdminRouteOptions()]);
+
+  const needle = q.toLowerCase();
+  const filtered = needle
+    ? trains.filter((train) =>
+        [train.code, train.name, train.routeCode, train.routeName].some((value) =>
+          value.toLowerCase().includes(needle),
+        ),
+      )
+    : trains;
+  const totalPages = Math.max(1, Math.ceil(filtered.length / TRAINS_PER_PAGE));
+  const currentPage = Math.min(page, totalPages);
+  const rows = filtered.slice(
+    (currentPage - 1) * TRAINS_PER_PAGE,
+    currentPage * TRAINS_PER_PAGE,
+  );
+
+  const hrefForPage = (target: number) => {
+    const sp = new URLSearchParams();
+    if (q) sp.set("q", q);
+    if (target > 1) sp.set("page", String(target));
+    const qs = sp.toString();
+    return qs ? `/admin/trains?${qs}` : "/admin/trains";
+  };
 
   return (
     <div className="space-y-6">
@@ -44,7 +80,7 @@ export default async function AdminTrainsPage() {
                 colSpan: 2,
                 options: routes.map((route) => ({
                   value: route.id,
-                  label: `${route.code} — ${route.name} (${route.stops.length} stops)`,
+                  label: `${route.code} — ${route.name} (${route.stopCount} stops)`,
                 })),
               },
             ]}
@@ -62,7 +98,51 @@ export default async function AdminTrainsPage() {
       </Panel>
 
       <Panel className="p-5">
-        <PanelHeader title="Train registry" icon={<TrainFront className="h-4 w-4" />} />
+        <PanelHeader
+          title="Train registry"
+          description={`${filtered.length} of ${trains.length} train${trains.length === 1 ? "" : "s"} shown${q ? ` for “${q}”` : ""}. Page ${currentPage} of ${totalPages}.`}
+          icon={<TrainFront className="h-4 w-4" />}
+        />
+        <form method="get" className="mt-4 flex flex-wrap items-end gap-3" role="search">
+          <div className="min-w-64 flex-1">
+            <label htmlFor="train-search" className="rv-label">
+              Search trains
+            </label>
+            <Input
+              id="train-search"
+              name="q"
+              defaultValue={q}
+              placeholder="Train code, name or route code"
+              type="search"
+            />
+          </div>
+          <Button type="submit" size="md">
+            <Search aria-hidden="true" className="h-4 w-4" />
+            Search trains
+          </Button>
+          {q ? (
+            <Button asChild variant="outline" size="md">
+              <a href="/admin/trains">Clear</a>
+            </Button>
+          ) : null}
+        </form>
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="text-ink-muted">
+            Page {currentPage} of {totalPages}
+          </span>
+          <div className="flex items-center gap-2">
+            {currentPage > 1 ? (
+              <Button asChild variant="outline" size="sm">
+                <Link href={hrefForPage(currentPage - 1)}>Previous</Link>
+              </Button>
+            ) : null}
+            {currentPage < totalPages ? (
+              <Button asChild variant="outline" size="sm">
+                <Link href={hrefForPage(currentPage + 1)}>Next</Link>
+              </Button>
+            ) : null}
+          </div>
+        </div>
         <div className="mt-4">
           {trains.length === 0 ? (
             <EmptyState
@@ -70,6 +150,10 @@ export default async function AdminTrainsPage() {
               description="Create a train after defining a route with two or more stops."
               icon={<TrainFront className="h-5 w-5" />}
             />
+          ) : rows.length === 0 ? (
+            <p className="rounded-small border border-dashed border-line-light p-4 text-sm text-ink-muted">
+              No trains match that search.
+            </p>
           ) : (
             <div className="rv-scroll">
               <table className="w-full min-w-[42rem] text-left text-sm">
@@ -85,7 +169,7 @@ export default async function AdminTrainsPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {trains.map((train) => (
+                  {rows.map((train) => (
                     <tr key={train.id} className="border-t border-line-light/70">
                       <td className="rv-mono py-2.5 font-semibold">{train.code}</td>
                       <td className="py-2.5">{train.name}</td>

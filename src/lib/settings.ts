@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { appSettings } from "@/db/schema";
@@ -26,7 +27,7 @@ const DEFAULTS: Policies = {
  * Operational policy is configurable by admins (app_settings) with environment
  * defaults. Values are clamped so a bad setting cannot break booking safety.
  */
-export async function getPolicies(): Promise<Policies> {
+export const getPolicies = cache(async (): Promise<Policies> => {
   try {
     const rows = await getDb().select().from(appSettings);
     const map = new Map(rows.map((row) => [row.key, row.value]));
@@ -56,7 +57,7 @@ export async function getPolicies(): Promise<Policies> {
   } catch {
     return DEFAULTS;
   }
-}
+});
 
 export async function savePolicy(
   key: keyof Policies,

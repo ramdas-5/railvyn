@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "@better-auth/drizzle-adapter";
 import { nextCookies } from "better-auth/next-js";
@@ -65,7 +66,7 @@ export type SessionUser = {
 };
 
 /** Roles are stored in role_assignments; every signed-in user is a passenger. */
-export async function getUserRoles(userId: string): Promise<AppRole[]> {
+export const getUserRoles = cache(async (userId: string): Promise<AppRole[]> => {
   const rows = await getDb()
     .select({ role: roleAssignments.role })
     .from(roleAssignments)
@@ -73,16 +74,20 @@ export async function getUserRoles(userId: string): Promise<AppRole[]> {
   const roles = new Set<AppRole>(["passenger"]);
   for (const row of rows) roles.add(row.role);
   return [...roles];
-}
+});
 
 /**
  * Returns the authenticated user with server-verified roles, or null.
- * Never trusts a role claim from the client.
+ * Never trusts a role claim from the client. Memoized per request so the
+ * layout, header and page guards share one lookup.
  */
-export async function getSessionUser(): Promise<SessionUser | null> {
+export const getSessionUser = cache(async (): Promise<SessionUser | null> => {
   if (!isDatabaseConfigured()) return null;
   try {
-    const session = await getAuth().api.getSession({ headers: await headers() });
+    const requestHeaders = await headers();
+    const cookieHeader = requestHeaders.get("cookie");
+    if (!cookieHeader || !cookieHeader.includes("session_token")) return null;
+    const session = await getAuth().api.getSession({ headers: requestHeaders });
     if (!session?.user?.id) return null;
     const roles = await getUserRoles(session.user.id);
     return {
@@ -100,7 +105,7 @@ export async function getSessionUser(): Promise<SessionUser | null> {
     }
     return null;
   }
-}
+});
 
 export async function hasRole(userId: string, role: AppRole): Promise<boolean> {
   const [row] = await getDb()

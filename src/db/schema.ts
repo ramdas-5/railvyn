@@ -206,6 +206,11 @@ export const routeStops = pgTable(
       table.routeId,
       table.stationId,
     ),
+    index("route_stops_station_lookup_idx").on(
+      table.stationId,
+      table.routeId,
+      table.stopIndex,
+    ),
     check("route_stops_index_non_negative", sql`${table.stopIndex} >= 0`),
     check("route_stops_distance_non_negative", sql`${table.distanceKm} >= 0`),
   ],
@@ -225,7 +230,10 @@ export const trains = pgTable(
       .defaultNow()
       .notNull(),
   },
-  (table) => [uniqueIndex("trains_code_unique").on(table.code)],
+  (table) => [
+    uniqueIndex("trains_code_unique").on(table.code),
+    index("trains_route_idx").on(table.routeId),
+  ],
 );
 
 export const trainRuns = pgTable(
@@ -249,7 +257,11 @@ export const trainRuns = pgTable(
       table.trainId,
       table.serviceDate,
     ),
-    index("train_runs_service_date_idx").on(table.serviceDate),
+    index("train_runs_service_date_departure_idx").on(
+      table.serviceDate,
+      table.departureAt,
+    ),
+    index("train_runs_departure_idx").on(table.departureAt),
     check("train_runs_arrival_after_departure", sql`${table.arrivalAt} > ${table.departureAt}`),
   ],
 );
@@ -427,6 +439,11 @@ export const fares = pgTable(
       table.fromStopIndex,
       table.toStopIndex,
     ),
+    index("fares_route_pair_idx").on(
+      table.routeId,
+      table.fromStopIndex,
+      table.toStopIndex,
+    ),
     check("fares_valid_range", sql`${table.toStopIndex} > ${table.fromStopIndex}`),
     check("fares_amount_non_negative", sql`${table.amountPaise} >= 0`),
   ],
@@ -467,6 +484,8 @@ export const bookings = pgTable(
     uniqueIndex("bookings_idempotency_unique").on(table.idempotencyKey),
     index("bookings_user_created_idx").on(table.userId, table.createdAt),
     index("bookings_run_idx").on(table.runId),
+    index("bookings_run_status_idx").on(table.runId, table.status),
+    index("bookings_created_idx").on(table.createdAt),
     check("bookings_valid_range", sql`${table.toStopIndex} > ${table.fromStopIndex}`),
     check("bookings_passenger_count_positive", sql`${table.passengerCount} > 0`),
     check("bookings_fare_non_negative", sql`${table.totalFarePaise} >= 0`),
@@ -552,6 +571,11 @@ export const seatHolds = pgTable(
     uniqueIndex("seat_holds_idempotency_unique").on(table.idempotencyKey),
     index("seat_holds_status_expiry_idx").on(table.status, table.expiresAt),
     index("seat_holds_run_idx").on(table.runId),
+    index("seat_holds_run_status_expiry_idx").on(
+      table.runId,
+      table.status,
+      table.expiresAt,
+    ),
     index("seat_holds_user_idx").on(table.userId),
     check("seat_holds_valid_range", sql`${table.toStopIndex} > ${table.fromStopIndex}`),
     check("seat_holds_passenger_count_positive", sql`${table.passengerCount} > 0`),
