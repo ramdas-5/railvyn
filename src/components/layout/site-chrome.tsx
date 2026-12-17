@@ -16,12 +16,12 @@ export async function SiteHeader() {
 
   return (
     <header className="sticky top-0 z-30 border-b border-line/80 bg-canvas/90 backdrop-blur">
-      <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3 sm:px-6">
-        <Link href="/" aria-label="RAILVYN home">
+      <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-4 py-3 sm:gap-4 sm:px-6">
+        <Link href="/" aria-label="RAILVYN home" className="min-w-0 shrink-0">
           <Wordmark />
         </Link>
         <HeaderNav links={links} />
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           {user ? (
             <>
               <span className="hidden text-right text-xs sm:block">
@@ -38,16 +38,17 @@ export async function SiteHeader() {
             <>
               <Link
                 href="/login"
-                className="rounded-chip px-3 py-2 text-sm text-fg-muted hover:text-fg"
+                className="whitespace-nowrap rounded-chip px-2.5 py-2 text-sm text-fg-muted hover:text-fg sm:px-3"
               >
                 Sign in
               </Link>
               <Link
                 href="/signup"
-                className="inline-flex h-9 items-center gap-1.5 rounded-chip bg-accent px-3.5 text-xs font-semibold text-accent-ink hover:bg-[#e7ffa8]"
+                className="inline-flex h-9 items-center gap-1 whitespace-nowrap rounded-chip bg-accent px-3 text-xs font-semibold text-accent-ink hover:bg-[#e7ffa8] sm:gap-1.5 sm:px-3.5"
               >
-                Create account
-                <ArrowUpRight aria-hidden="true" className="h-3.5 w-3.5" />
+                <span className="sm:hidden">Sign up</span>
+                <span className="hidden sm:inline">Create account</span>
+                <ArrowUpRight aria-hidden="true" className="hidden h-3.5 w-3.5 sm:block" />
               </Link>
             </>
           )}

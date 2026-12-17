@@ -95,7 +95,7 @@ export default async function RunDetailsPage({
       </nav>
 
       <div className="mt-4 flex flex-wrap items-start justify-between gap-4">
-        <div>
+        <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <Badge tone="accent">{details.train.code}</Badge>
             <Badge tone="neutral">{details.route.name}</Badge>
@@ -124,7 +124,7 @@ export default async function RunDetailsPage({
           </p>
         </div>
         {!cancelled ? (
-          <Button asChild>
+          <Button asChild className="w-full sm:w-auto">
             <Link
               href={{
                 pathname: `/book/${runId}/seats`,
@@ -160,20 +160,23 @@ export default async function RunDetailsPage({
         </div>
       ) : null}
 
-      <div className="mt-6 grid gap-5 lg:grid-cols-[1.55fr_1fr]">
-        <div className="space-y-5">
+      <div className="mt-6 grid gap-5 lg:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
+        <div className="min-w-0 space-y-5">
           <Panel className="p-5 sm:p-6">
             <PanelHeader
               title="Journey timeline"
-              description={`${fromStop.code} → ${toStop.code} · ${duration} minutes · ${toStop.distanceKm - fromStop.distanceKm} km`}
+              description={`${fromStop.code} → ${toStop.code} · ${formatDuration(duration)} · ${toStop.distanceKm - fromStop.distanceKm} km`}
               icon={<RouteIcon className="h-4 w-4" />}
               action={
-                <div className="text-right">
+                <div className="w-full shrink-0 text-left sm:w-auto sm:text-right">
+                  <p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-ink-muted">
+                    Departs
+                  </p>
                   <p className="rv-mono text-lg font-semibold">
                     {formatTime(details.run.departureAt)}
                   </p>
-                  <p className="text-xs text-ink-muted">
-                    {formatTime(arrival)}
+                  <p className="mt-1 text-[10px] text-ink-muted">
+                    Arrives {formatDate(arrival)} · {formatTime(arrival)}
                   </p>
                 </div>
               }
@@ -269,7 +272,7 @@ export default async function RunDetailsPage({
           </Panel>
         </div>
 
-        <aside className="space-y-5">
+        <aside className="min-w-0 space-y-5">
           <Panel className="p-5">
             <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-muted">
               Train composition

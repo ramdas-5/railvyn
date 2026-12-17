@@ -297,12 +297,12 @@ To load the large dataset as well:
 | Command | Adds |
 | --- | --- |
 | `pnpm db:seed` | 63 stations, 30 trains, 300 dated runs, 100 bookings |
-| `pnpm db:seed:bulk` | + 1,000 stations, 1,420 routes/trains, 9,940 runs, 19,880 coaches, 1,351,840 seats, 112,000 fares, 1,200 bookings, 1,200 waitlist entries, 1,000 disruptions |
+| `pnpm db:seed:bulk` | + 1,000 stations, 1,072 routes, 2,728 trains, 19,096 runs, 38,192 coaches, 1,532,608 seats, 112,000 fares, 1,200 bookings, 1,200 waitlist entries, 1,000 disruptions |
 | `pnpm db:seed:large` | Both, in order |
 
 The bulk seed runs inside PostgreSQL (`db/bulk-seed.sql`) with deterministic IDs, is
-idempotent, and guarantees **every station pair shares at least one route** with a daily
-departure across the 7-day window.
+idempotent, and guarantees **every station pair shares at least one route** with a
+departure in every hour of the day across the 7-day window.
 
 > **Never** run `db:seed` or `db:seed:bulk` against a database whose data you want to keep.
 

@@ -58,6 +58,8 @@ type Counts = {
   coveredDates: number;
   coveredPairs: number;
   allPairs: number;
+  denseRoutes: number;
+  hourlyRoutes: number;
 };
 
 async function main() {
@@ -168,9 +170,23 @@ async function main() {
             from route_stops a
             join route_stops b
               on a.route_id = b.route_id and a.stop_index < b.stop_index
+            join routes r on r.id = a.route_id
+            where r.code like 'DN-%' or r.code like 'DL-%'
           ) pairs
         ) as "coveredPairs",
-        (select (count(*) * (count(*) - 1))::int from stations) as "allPairs"
+        (select (count(*) * (count(*) - 1))::int from stations) as "allPairs",
+        (select count(*)::int from routes where code like 'DN-%' or code like 'DL-%') as "denseRoutes",
+        (
+          select count(*)::int from (
+            select t.route_id
+            from train_runs tr
+            join trains t on t.id = tr.train_id
+            where t.code like 'DT%'
+              and tr.service_date = (now() at time zone 'Asia/Kolkata')::date + 1
+            group by t.route_id
+            having count(distinct extract(hour from (tr.departure_at at time zone 'Asia/Kolkata'))) = 24
+          ) hourly
+        ) as "hourlyRoutes"
     `);
 
     const counts = rows[0]!;
@@ -182,8 +198,8 @@ async function main() {
     if (counts.stations < 1000) failures.push(`expected 1000+ stations, got ${counts.stations}`);
     if (counts.routes < 1000) failures.push(`expected 1000+ routes, got ${counts.routes}`);
     if (counts.trains < 1000) failures.push(`expected 1000+ trains, got ${counts.trains}`);
-    if (counts.runs < 7000) failures.push(`expected 7000+ runs (daily service), got ${counts.runs}`);
-    if (counts.seats < 900_000) failures.push(`expected 900000+ run seats, got ${counts.seats}`);
+    if (counts.runs < 15000) failures.push(`expected 15000+ runs (hourly service), got ${counts.runs}`);
+    if (counts.seats < 1_500_000) failures.push(`expected 1500000+ run seats, got ${counts.seats}`);
     if (counts.coveredDates !== 7) {
       failures.push(
         `expected all 7 upcoming dates to have 1000+ departures, got ${counts.coveredDates}`,
@@ -191,7 +207,12 @@ async function main() {
     }
     if (counts.coveredPairs !== counts.allPairs) {
       failures.push(
-        `only ${counts.coveredPairs}/${counts.allPairs} ordered station pairs share a route`,
+        `only ${counts.coveredPairs}/${counts.allPairs} ordered station pairs share a dense route`,
+      );
+    }
+    if (counts.denseRoutes < 1 || counts.hourlyRoutes !== counts.denseRoutes) {
+      failures.push(
+        `expected hourly trains on all dense routes, got ${counts.hourlyRoutes}/${counts.denseRoutes}`,
       );
     }
     if (counts.fares < 1000) failures.push(`expected 1000+ fares, got ${counts.fares}`);
@@ -212,6 +233,12 @@ async function main() {
     }
     if (counts.duplicateAudit !== 0) {
       failures.push(`found ${counts.duplicateAudit} duplicate audit rows`);
+    }
+
+    if (failures.length === 0) {
+      console.log(
+        `[railvyn] all-pairs hourly coverage: ${counts.coveredPairs} ordered station pairs on ${counts.denseRoutes} dense routes, ${counts.hourlyRoutes} routes with 24 hourly departures.`,
+      );
     }
 
     if (failures.length > 0) {

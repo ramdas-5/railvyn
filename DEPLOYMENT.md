@@ -71,7 +71,7 @@ $env:NEON_DATABASE_URL="postgresql://...-pooler.us-east-1.aws.neon.tech/neondb?s
 pnpm install
 pnpm db:migrate      # applies drizzle/0000_*.sql and drizzle/0001_*.sql
 pnpm db:seed         # base demo: 63 stations, 30 trains, 300 runs, 100 bookings
-# optional, adds the big demo dataset (1,000 stations, ~9,940 runs, 1.35M seats):
+# optional, adds the big demo dataset (1,000 stations, ~19,100 runs, ~1.6M seats, hourly all-pairs trains):
 pnpm db:seed:large
 ```
 

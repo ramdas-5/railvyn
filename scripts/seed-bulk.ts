@@ -1,9 +1,10 @@
 /**
  * Applies db/bulk-seed.sql to the configured database.
  *
- * The bulk file adds 1,000+ stations/routes/trains/runs and 184,000 generated
- * seats on top of the base seed. It is one SQL script so PostgreSQL expands the
- * generate_series rows server-side in a single round trip.
+ * The bulk file adds 1,000+ stations, synthetic routes/trains/runs, hourly
+ * all-pairs dense departures and their generated seats on top of the base seed.
+ * It is one SQL script so PostgreSQL expands the generate_series rows
+ * server-side in a single round trip.
  *
  * Usage: pnpm db:seed:bulk (after pnpm db:seed)
  */

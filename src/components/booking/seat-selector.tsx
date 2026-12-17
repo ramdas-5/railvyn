@@ -192,7 +192,7 @@ export function SeatSelector({
   }
 
   return (
-    <div className="grid gap-5 lg:grid-cols-[1fr_20rem] lg:items-start">
+    <div className="grid min-w-0 max-w-full gap-5 lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start">
       <Panel className="min-w-0 p-5 sm:p-6">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -315,7 +315,12 @@ export function SeatSelector({
                         No accessible berths in this coach. Clear the accessibility filter.
                       </p>
                     ) : (
-                      <div className="rv-scroll mt-3">
+                      <div
+                        className="rv-scroll mt-3 pb-1"
+                        role="region"
+                        aria-label={`Coach ${coach.code} seat map`}
+                        tabIndex={0}
+                      >
                         <div className="min-w-max space-y-1.5">
                           {ordered.map(([rowIndex, rowSeats]) => (
                             <div key={rowIndex} className="flex items-center gap-1.5">
@@ -379,7 +384,10 @@ export function SeatSelector({
                         </div>
                       </div>
                     )}
-                    <p className="mt-2 text-[10px] text-ink-muted">
+                    <p className="mt-2 text-[10px] text-ink-muted sm:hidden">
+                      Swipe sideways to see all seats, or open the readable seat list.
+                    </p>
+                    <p className="mt-2 hidden text-[10px] text-ink-muted sm:block">
                       {coach.layoutStyle} · aisle shown as a vertical rule. Use the
                       readable list for exact seat names.
                     </p>
@@ -477,7 +485,7 @@ export function SeatSelector({
         </p>
       </Panel>
 
-      <aside className="space-y-4 lg:sticky lg:top-24">
+      <aside className="min-w-0 space-y-4 lg:sticky lg:top-24">
         <Panel className="p-5">
           <div className="flex items-start justify-between gap-2">
             <div>

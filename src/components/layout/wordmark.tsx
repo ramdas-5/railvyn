@@ -11,7 +11,7 @@ export function Wordmark({ compact = false }: { compact?: boolean }) {
           RAILVYN
         </span>
         {!compact ? (
-          <span className="mt-1 block text-[10px] uppercase tracking-[0.14em] text-fg-muted">
+          <span className="mt-1 hidden text-[10px] uppercase tracking-[0.14em] text-fg-muted sm:block">
             Coach &amp; seat allocation
           </span>
         ) : null}

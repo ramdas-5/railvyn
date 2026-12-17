@@ -1,5 +1,5 @@
 import { cache } from "react";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { getDb, type DbExecutor } from "@/db";
 import {
   coachTemplates,
@@ -604,8 +604,7 @@ export async function searchJourneys(
     throw new ValidationError("Choose a valid journey date.");
   }
 
-  // The three inputs are independent: fetch them in one round trip.
-  const [fromStops, toStops, runRows] = await Promise.all([
+  const [fromStops, toStops] = await Promise.all([
     db
       .select({ routeId: routeStops.routeId, stopIndex: routeStops.stopIndex })
       .from(routeStops)
@@ -616,30 +615,6 @@ export async function searchJourneys(
       .from(routeStops)
       .where(eq(routeStops.stationId, input.toStationId))
       .orderBy(routeStops.stopIndex),
-    db
-      .select({
-        runId: trainRuns.id,
-        serviceDate: trainRuns.serviceDate,
-        departureAt: trainRuns.departureAt,
-        arrivalAt: trainRuns.arrivalAt,
-        status: trainRuns.status,
-        notes: trainRuns.notes,
-        trainCode: trains.code,
-        trainName: trains.name,
-        routeId: routes.id,
-        routeName: routes.name,
-      })
-      .from(trainRuns)
-      .innerJoin(trains, eq(trainRuns.trainId, trains.id))
-      .innerJoin(routes, eq(trains.routeId, routes.id))
-      .where(
-        and(
-          eq(trainRuns.serviceDate, input.serviceDate),
-          sql`${trainRuns.status} <> 'cancelled'`,
-          sql`${trainRuns.departureAt} > now()`,
-        ),
-      )
-      .orderBy(trainRuns.departureAt),
   ]);
 
   const pairsByRoute = new Map<string, { fromIndex: number; toIndex: number }>();
@@ -652,8 +627,36 @@ export async function searchJourneys(
       pairsByRoute.set(from.routeId, { fromIndex: from.stopIndex, toIndex: to.stopIndex });
     }
   }
+  if (pairsByRoute.size === 0) return [];
 
-  const candidateRuns = runRows.filter((run) => pairsByRoute.has(run.routeId));
+  // Only fetch runs on routes that actually contain both stations. With hourly
+  // all-pairs service this avoids loading every run for the selected date.
+  const candidateRuns = await db
+    .select({
+      runId: trainRuns.id,
+      serviceDate: trainRuns.serviceDate,
+      departureAt: trainRuns.departureAt,
+      arrivalAt: trainRuns.arrivalAt,
+      status: trainRuns.status,
+      notes: trainRuns.notes,
+      trainCode: trains.code,
+      trainName: trains.name,
+      routeId: routes.id,
+      routeName: routes.name,
+    })
+    .from(trainRuns)
+    .innerJoin(trains, eq(trainRuns.trainId, trains.id))
+    .innerJoin(routes, eq(trains.routeId, routes.id))
+    .where(
+      and(
+        eq(trainRuns.serviceDate, input.serviceDate),
+        sql`${trainRuns.status} <> 'cancelled'`,
+        sql`${trainRuns.departureAt} > now()`,
+        inArray(trains.routeId, [...pairsByRoute.keys()]),
+      ),
+    )
+    .orderBy(trainRuns.departureAt);
+
   if (candidateRuns.length === 0) return [];
 
   const runPairs = candidateRuns.map((run) => ({

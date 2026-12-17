@@ -2,8 +2,8 @@
 -- RAILVYN — bulk demonstration data (Part 3)
 --
 -- Adds 1,000+ rows to every operational table on top of db/seed.sql:
---   stations 1,000 · routes 1,420 · route_stops 50,520 · trains 1,420
---   runs 9,940 · coaches 19,880 · seats 1,351,840 · fares 112,000
+--   stations 1,000 · routes 1,072 · route_stops 25,008 · trains 2,728
+--   runs 19,096 · coaches 38,192 · seats 1,532,608 · fares 112,000
 --   riders 1,000 · bookings 1,200 · claims 1,200 · waitlist 1,200
 --   disruptions 1,000 · audit 1,200 · expired holds 1,000
 --
@@ -12,9 +12,10 @@
 -- departures. Runs are keyed by train, day and seed date, so re-running the
 -- file extends the window instead of duplicating it.
 --
--- A dense all-pairs network (420 synthetic corridors built from 20 station
--- blocks) guarantees that every station pair shares at least one route, so
--- any boarding/alighting combination returns trains.
+-- A dense all-pairs network (72 synthetic corridors built from 8 station
+-- blocks) guarantees that every station pair shares at least one route. Each
+-- dense corridor gets 24 trains, one departing in every hour 00..23, so any
+-- boarding/alighting combination returns trains every hour.
 --
 -- Everything is generated inside PostgreSQL with generate_series, so this file
 -- stays small enough for the Neon SQL Editor. IDs, codes and journeys are
@@ -99,6 +100,31 @@ delete from audit_logs
 where id in (
   select md5('bulk-audit:' || i)::uuid from generate_series(1, 1200) as i
 );
+
+/* Replace the older sparse dense network so the file can be re-run safely.
+   Only generated dense rows (train codes DT%, route codes DN-% / DL-%) are
+   touched; bookings, holds and waitlist rows on those runs are removed with
+   them, then the hourly network is rebuilt below. */
+delete from bookings
+where run_id in (
+  select r.id from train_runs r join trains t on t.id = r.train_id where t.code like 'DT%'
+);
+delete from seat_holds
+where run_id in (
+  select r.id from train_runs r join trains t on t.id = r.train_id where t.code like 'DT%'
+);
+delete from waitlist_entries
+where run_id in (
+  select r.id from train_runs r join trains t on t.id = r.train_id where t.code like 'DT%'
+);
+delete from disruptions
+where run_id in (
+  select r.id from train_runs r join trains t on t.id = r.train_id where t.code like 'DT%'
+);
+delete from train_runs
+where train_id in (select id from trains where code like 'DT%');
+delete from trains where code like 'DT%';
+delete from routes where code like 'DN-%' or code like 'DL-%';
 
 update booking_passengers bp
 set full_name = src.full_name,
@@ -449,30 +475,32 @@ join train_runs r on r.train_id = t.id
   and r.service_date = (now() at time zone 'Asia/Kolkata')::date
 on conflict do nothing;
 
-/* Dense all-pairs network ----------------------------------------------
+/* Dense all-pairs hourly network ---------------------------------------
    The sparse corridors above only connect eight stops each. This block adds
-   a synthetic network that guarantees every station pair shares a route:
-   stations are split into 20 blocks, every ordered block pair gets a corridor
+   a synthetic network that guarantees every station pair shares a route and
+   has a departure every hour:
+   stations are split into 8 blocks, every ordered block pair gets a corridor
    (block A stops then block B stops), and each block gets forward/reverse
    local corridors. Pairs inside a block use the local routes; pairs in
-   different blocks use the A -> B corridor. */
+   different blocks use the A -> B corridor. Each route gets 24 trains, one
+   departing in each hour 00..23, for hourly service on every pair. */
 
 with station_blocks as (
-  select id, code, ntile(20) over (order by code) as block_no
+  select id, code, ntile(8) over (order by code) as block_no
   from stations
 ),
 block_pairs as (
   select a.block_no as block_a, b.block_no as block_b
-  from generate_series(1, 20) as a(block_no)
-  cross join generate_series(1, 20) as b(block_no)
+  from generate_series(1, 8) as a(block_no)
+  cross join generate_series(1, 8) as b(block_no)
   where a.block_no <> b.block_no
 )
 insert into routes (id, code, name, description)
 select
   md5('dense-route:' || block_a || ':' || block_b)::uuid,
   'DN-' || lpad(block_a::text, 2, '0') || '-' || lpad(block_b::text, 2, '0'),
-  'Dense corridor ' || block_a || ' to ' || block_b,
-  'Synthetic all-pairs corridor generated for demonstration searches.'
+  'Hourly corridor ' || block_a || ' to ' || block_b,
+  'Synthetic all-pairs corridor with hourly departures for demonstration searches.'
 from block_pairs
 on conflict (code) do nothing;
 
@@ -480,14 +508,14 @@ insert into routes (id, code, name, description)
 select
   md5('dense-local:' || b.block_no || ':' || d.dir)::uuid,
   'DL-' || lpad(b.block_no::text, 2, '0') || '-' || d.dir,
-  'Dense local ' || b.block_no || ' ' || case d.dir when 'F' then 'forward' else 'reverse' end,
-  'Synthetic all-pairs corridor generated for demonstration searches.'
-from generate_series(1, 20) as b(block_no)
+  'Hourly local ' || b.block_no || ' ' || case d.dir when 'F' then 'forward' else 'reverse' end,
+  'Synthetic all-pairs corridor with hourly departures for demonstration searches.'
+from generate_series(1, 8) as b(block_no)
 cross join (values ('F'), ('R')) as d(dir)
 on conflict (code) do nothing;
 
 with station_blocks as (
-  select id, code, ntile(20) over (order by code) as block_no
+  select id, code, ntile(8) over (order by code) as block_no
   from stations
 ),
 cross_order as (
@@ -518,7 +546,7 @@ from cross_order
 on conflict do nothing;
 
 with station_blocks as (
-  select id, code, ntile(20) over (order by code) as block_no
+  select id, code, ntile(8) over (order by code) as block_no
   from stations
 ),
 local_order as (
@@ -549,12 +577,13 @@ on conflict do nothing;
 
 insert into trains (id, code, name, route_id, active)
 select
-  md5('dense-train:' || r.code)::uuid,
-  'DT' || replace(substr(r.code, 4), '-', ''),
-  'Dense Express ' || replace(r.code, '-', ' '),
+  md5('dense-train:' || r.code || ':' || h.hour)::uuid,
+  'DT' || replace(substr(r.code, 4), '-', '') || 'H' || lpad(h.hour::text, 2, '0'),
+  'Hourly Express ' || replace(r.code, '-', ' ') || ' ' || lpad(h.hour::text, 2, '0') || ':00',
   r.id,
   true
 from routes r
+cross join generate_series(0, 23) as h(hour)
 where r.code like 'DN-%' or r.code like 'DL-%'
 on conflict (code) do nothing;
 
@@ -568,8 +597,8 @@ select
   md5('dense-run:' || t.code || ':' || d || ':' || to_char(b.base_date, 'YYYYMMDD'))::uuid,
   t.id,
   b.base_date + d,
-  (b.base_date + d + time '06:00' + make_interval(hours => mod(abs(hashtext(t.code)), 11))) at time zone 'Asia/Kolkata',
-  (b.base_date + d + time '06:00' + make_interval(hours => mod(abs(hashtext(t.code)), 11))
+  (b.base_date + d + make_interval(hours => right(t.code, 2)::int)) at time zone 'Asia/Kolkata',
+  (b.base_date + d + make_interval(hours => right(t.code, 2)::int)
     + make_interval(mins => (sc.stop_count - 1) * 5)) at time zone 'Asia/Kolkata',
   'scheduled',
   null
@@ -579,6 +608,29 @@ cross join generate_series(0, 6) as d
 cross join (select (now() at time zone 'Asia/Kolkata')::date as base_date) as b
 where t.code like 'DT%'
 on conflict (train_id, service_date) do nothing;
+
+/* Compact 24-seat coaches keep the hourly network light on storage. */
+insert into coach_templates (id, code, name, travel_class, layout_style, total_seats)
+values
+  (md5('dense-template:SL24')::uuid, 'SL24', 'Hourly Sleeper 24', 'sleeper', '8-berth bays', 24),
+  (md5('dense-template:3A24')::uuid, '3A24', 'Hourly AC 3 Tier 24', 'ac3', '8-berth AC bays', 24)
+on conflict (code) do nothing;
+
+insert into template_seats (id, template_id, seat_number, berth_type, deck, row_index, position_in_row, is_accessible)
+select
+  md5('dense-template-seat:' || m.code || ':' || ts.seat_number)::uuid,
+  nt.id,
+  ts.seat_number,
+  ts.berth_type,
+  ts.deck,
+  ts.row_index,
+  ts.position_in_row,
+  ts.is_accessible
+from (values ('SL24', 'SL72'), ('3A24', '3A64')) as m(code, source_code)
+join coach_templates nt on nt.code = m.code
+join coach_templates src on src.code = m.source_code
+join template_seats ts on ts.template_id = src.id and ts.seat_number <= 24
+on conflict (template_id, seat_number) do nothing;
 
 insert into run_coaches (id, run_id, template_id, coach_code, position, travel_class)
 select
@@ -591,8 +643,8 @@ select
 from train_runs r
 join trains t on t.id = r.train_id
 cross join (values
-  ('S1', 'SL72', 'sleeper', 1),
-  ('B1', '3A64', 'ac3', 2)
+  ('S1', 'SL24', 'sleeper', 1),
+  ('B1', '3A24', 'ac3', 2)
 ) as c(code, template_code, travel_class, position)
 join coach_templates ct on ct.code = c.template_code
 where t.code like 'DT%'
